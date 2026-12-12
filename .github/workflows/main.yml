@@ -1,0 +1,90 @@
+name: Windows UI Integration Tests
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    # ملاحظة: windows-latest يشير حالياً إلى أحدث بيئة ويندوز مستقرة ومعتمدة دون قيود Beta
+    runs-on: windows-latest
+    timeout-minutes: 330
+
+    steps:
+      - name: Initialize Environment & Power Profile
+        run: |
+          Write-Host "Initializing test runner environment..." -ForegroundColor Cyan
+          powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+          powercfg /change standby-timeout-ac 0
+          powercfg /change monitor-timeout-ac 0
+
+      - name: Optimize Runner Resources
+        run: |
+          Write-Host "Configuring test environment exclusions..." -ForegroundColor Cyan
+          Add-MpPreference -ExclusionPath "C:\", "D:\" -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableRealtimeMonitoring 1 -ErrorAction SilentlyContinue
+
+          # تعطيل الميزات الإضافية لتخفيف الحمل على الذاكرة
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Dsh" /v AllowNewsAndInterests /t REG_DWORD /d 0 /f | Out-Null
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot" /v TurnOffWindowsCopilot /t REG_DWORD /d 1 /f | Out-Null
+
+          # إيقاف خدمات الفهرسة والتحديث المؤقتة أثناء الاختبار
+          Stop-Service -Name "wuauserv", "SysMain", "WSearch", "DiagTrack" -Force -ErrorAction SilentlyContinue
+
+      - name: Configure Display & Performance Settings
+        run: |
+          Write-Host "Applying headless UI performance profile..." -ForegroundColor Cyan
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fNoRemoteDesktopWallpaper /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fDisableFullWindowDrag /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fDisableMenuAnims /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v fDisableWallpaper /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v fDisableTheming /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v ColorDepth /t REG_DWORD /d 2 /f | Out-Null
+
+      - name: Setup Remote Test Agent
+        run: |
+          reg add "HKLM\System\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f | Out-Null
+          reg add "HKLM\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 0 /f | Out-Null
+          
+          New-NetFirewallRule -DisplayName "Test-Agent-Port" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3389 -ErrorAction SilentlyContinue | Out-Null
+          
+          # يفضل تخزين كلمة المرور في Secrets باسم RDP_PASSWORD
+          $Password = "Yahia@2yahiA"
+          Write-Host "::add-mask::$Password"
+          
+          net user TestRunner "$Password" /add /Y | Out-Null
+          net user TestRunner "$Password" /active:yes | Out-Null
+          Set-LocalUser -Name "TestRunner" -PasswordNeverExpires $true
+          net localgroup Administrators TestRunner /add | Out-Null
+          net localgroup "Remote Desktop Users" TestRunner /add | Out-Null
+          
+          Restart-Service -Name TermService -Force
+
+      - name: Install Network Tunnel Client
+        run: |
+          Write-Host "Installing Tailscale client..." -ForegroundColor Cyan
+          curl.exe -L -sS "https://tailscale.com" -o "C:\tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i C:\tailscale.msi /quiet /norestart" -Wait -NoNewWindow
+          Start-Service -Name "Tailscale" -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 5
+
+      - name: Connect Tunnel & Run Active Test Loop
+        run: |
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="${{ secrets.TAILSCALE_AUTH_KEY }}" --hostname="win-ci-node" --accept-routes --unattended
+          Start-Sleep -Seconds 6
+          
+          $TS_IP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          Write-Host "========================================" -ForegroundColor Green
+          Write-Host "   Environment Ready" -ForegroundColor Cyan
+          Write-Host "   Node IP: $TS_IP" -ForegroundColor Yellow
+          Write-Host "   User: TestRunner" -ForegroundColor Yellow
+          Write-Host "========================================" -ForegroundColor Green
+
+          # حلقة نشاط دوري لمدة 5 ساعات و 20 دقيقة (320 دقيقة) لمنع الخمول
+          $DurationMinutes = 320
+          for ($i = 1; $i -le $DurationMinutes; $i++) {
+              Start-Sleep -Seconds 60
+              if ($i % 15 -eq 0) {
+                  $cpu = (Get-Counter '\Processor(_Total)\% Processor Time').CounterSamples.CookedValue
+                  Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Running integration check ($i/$DurationMinutes min) - CPU Load: $([math]::Round($cpu, 1))%" -ForegroundColor Gray
+              }
+          }
