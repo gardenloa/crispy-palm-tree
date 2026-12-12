@@ -5,7 +5,6 @@ on:
 
 jobs:
   secure-rdp:
-    # ملاحظة: إذا لم يكن لديك وصول لـ windows-11 الخاص، استخدم windows-latest
     runs-on: windows-latest
     timeout-minutes: 360
 
@@ -71,7 +70,6 @@ jobs:
           reg add "HKU\TempDefault\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarMn /t REG_DWORD /d 0 /f | Out-Null
           reg unload HKU\TempDefault
 
-          # تسريع بث الشاشة وتقليل استهلاك الباندويث في RDP
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fNoRemoteDesktopWallpaper /t REG_DWORD /d 1 /f | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fDisableFullWindowDrag /t REG_DWORD /d 1 /f | Out-Null
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fDisableMenuAnims /t REG_DWORD /d 1 /f | Out-Null
@@ -93,11 +91,11 @@ jobs:
           Remove-NetFirewallRule -DisplayName "RDP-Tailscale" -ErrorAction SilentlyContinue
           New-NetFirewallRule -DisplayName "RDP-Tailscale" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3389 | Out-Null
           
-          net user RDP "Yahia@2yahiA" /add /Y | Out-Null
-          net user RDP "Yahia@2yahiA" /active:yes | Out-Null
-          wmic useraccount where "Name='RDP'" set PasswordExpires=False | Out-Null
-          net localgroup Administrators RDP /add | Out-Null
-          net localgroup "Remote Desktop Users" RDP /add | Out-Null
+          $Password = ConvertTo-SecureString "Yahia@2yahiA" -AsPlainText -Force
+          New-LocalUser -Name "RDP" -Password $Password -FullName "RDP User" -PasswordNeverExpires -ErrorAction SilentlyContinue | Out-Null
+          Set-LocalUser -Name "RDP" -Password $Password -PasswordNeverExpires $true
+          Add-LocalGroupMember -Group "Administrators" -Member "RDP" -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP" -ErrorAction SilentlyContinue
           
           Restart-Service -Name TermService -Force
 
@@ -121,7 +119,7 @@ jobs:
           $tsIP = & $tsPath ip -4
           
           Write-Host "========================================" -ForegroundColor Green
-          Write-Host "   RDP جاهز للاتصال (Windows Optimized)" -ForegroundColor Cyan
+          Write-Host "   RDP جاهز للاتصال (Windows 11 Ready)" -ForegroundColor Cyan
           Write-Host "========================================" -ForegroundColor Green
           Write-Host "العنوان (Tailscale IP): $tsIP" -ForegroundColor Yellow
           Write-Host "المستخدم: RDP" -ForegroundColor Yellow
